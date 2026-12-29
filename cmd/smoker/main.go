@@ -8,11 +8,14 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
+	"time"
 
 	"github.com/trollsk1n/smoker/internal/engine"
 	"github.com/trollsk1n/smoker/internal/project"
 	"github.com/trollsk1n/smoker/internal/report"
+	"github.com/trollsk1n/smoker/internal/watch"
 )
 
 const usage = `smoker repeats the requests of an application in their real order.
@@ -20,8 +23,12 @@ const usage = `smoker repeats the requests of an application in their real order
   smoker check -p <folder> -e <environment>             look for mistakes in the files, send nothing
   smoker list  -p <folder> -e <environment>             show the cases
   smoker run   -p <folder> -e <environment> [options]   run the cases
+  smoker watch -p <folder> -e <environment> [options]   run the cases again and again, tell Telegram what changed
 
 Exit code: 0 – all is well, 1 – a case failed, 2 – smoker could not run.
+
+watch takes the Telegram bot from the variables SMOKER_TELEGRAM_TOKEN, SMOKER_TELEGRAM_CHAT and, for a topic of a
+group, SMOKER_TELEGRAM_THREAD. Without the first two it only writes to the console.
 
 Options:
 `
@@ -49,6 +56,10 @@ func run(args []string) (int, error) {
 	allowProtected := flags.Bool("allow-protected", false, "allow an environment marked as protected")
 	jsonPath := flags.String("json", "", "write the report to a JSON `file`")
 	junitPath := flags.String("junit", "", "write the report to a JUnit `file`")
+	every := flags.Duration("every", 3*time.Hour, "watch: `time` from the start of one run to the start of the next one")
+	before := flags.String("before", "", "watch: shell `command` before each run, for example to update the documentation")
+	after := flags.String("after", "", "watch: shell `command` after each run, for example to delete the test data")
+	state := flags.String("state", "", "watch: `file` that keeps what is broken when smoker is restarted")
 	var only patterns
 	flags.Var(&only, "only", "run the cases whose `ID` contains this text or matches the * pattern; may be repeated")
 	flags.Usage = func() {
@@ -68,21 +79,12 @@ func run(args []string) (int, error) {
 		return 2, fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
 
-	p, err := project.Load(*dir)
-	if err != nil {
-		return 2, err
-	}
 	console := report.Console{Out: os.Stdout, Verbose: *verbose}
-	e, err := engine.New(p, *environment, engine.Options{Only: only, RealPace: *realPace, OnRequest: *onRequest, OnCase: console.Case})
-	if err != nil {
+	options := engine.Options{Only: only, RealPace: *realPace, OnRequest: *onRequest, OnCase: console.Case}
+	p, e, warnings, err := load(*dir, *environment, options)
+	// watch reads the files before every run and tells about their mistakes itself.
+	if err != nil && args[0] != "watch" {
 		return 2, err
-	}
-	mistakes, warnings := e.Check()
-	for _, line := range mistakes {
-		fmt.Fprintln(os.Stderr, line)
-	}
-	if len(mistakes) > 0 {
-		return 2, fmt.Errorf("%d mistakes in the project files", len(mistakes))
 	}
 
 	switch args[0] {
@@ -105,33 +107,82 @@ func run(args []string) (int, error) {
 			fmt.Println(id)
 		}
 		return 0, nil
-	case "run":
+	case "run", "watch":
 	default:
 		return 2, fmt.Errorf("unknown command %q", args[0])
 	}
 
-	if p.Environments[*environment].Protected && !*allowProtected {
-		return 2, fmt.Errorf("%s is protected: add --allow-protected if you are sure", *environment)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	result, err := e.Run(ctx)
+	run := func(ctx context.Context) (*engine.Report, error) {
+		if p.Environments[*environment].Protected && !*allowProtected {
+			return nil, fmt.Errorf("%s is protected: add --allow-protected if you are sure", *environment)
+		}
+		result, err := e.Run(ctx)
+		if err != nil {
+			return nil, err
+		}
+		console.Summary(result)
+		if *jsonPath != "" {
+			err = report.JSON(*jsonPath, result)
+		}
+		if *junitPath != "" {
+			err = errors.Join(err, report.JUnit(*junitPath, result))
+		}
+		return result, err
+	}
+
+	if args[0] == "watch" {
+		w := &watch.Watcher{
+			Name: *environment, Every: *every, Before: *before, After: *after, State: *state, Log: os.Stdout,
+			Run: func(ctx context.Context) (*engine.Report, error) {
+				// The command before the run may have changed the files.
+				if p, e, _, err = load(*dir, *environment, options); err != nil {
+					return nil, err
+				}
+				return run(ctx)
+			},
+		}
+		if p != nil {
+			w.Name = p.Name + " " + *environment
+		}
+		bot := watch.Telegram{
+			Token: os.Getenv("SMOKER_TELEGRAM_TOKEN"), Chat: os.Getenv("SMOKER_TELEGRAM_CHAT"), Thread: os.Getenv("SMOKER_TELEGRAM_THREAD"),
+		}
+		if bot.Token != "" && bot.Chat != "" {
+			w.Send = bot.Send
+		} else {
+			fmt.Println("watch: Telegram is not set up, nobody will be told")
+		}
+		if err := w.Loop(ctx); err != nil {
+			return 2, err
+		}
+		return 0, nil
+	}
+
+	result, err := run(ctx)
 	if err != nil {
 		return 2, err
-	}
-	console.Summary(result)
-	for _, out := range []struct {
-		path  string
-		write func(string, *engine.Report) error
-	}{{*jsonPath, report.JSON}, {*junitPath, report.JUnit}} {
-		if out.path != "" {
-			if err := out.write(out.path, result); err != nil {
-				return 2, err
-			}
-		}
 	}
 	if !result.OK() {
 		return 1, nil
 	}
 	return 0, nil
+}
+
+// load reads the project and looks for mistakes in its files.
+func load(dir, environment string, options engine.Options) (*project.Project, *engine.Engine, []string, error) {
+	p, err := project.Load(dir)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	e, err := engine.New(p, environment, options)
+	if err != nil {
+		return p, nil, nil, err
+	}
+	mistakes, warnings := e.Check()
+	if len(mistakes) > 0 {
+		return p, nil, nil, fmt.Errorf("%s\n%d mistakes in the project files", strings.Join(mistakes, "\n"), len(mistakes))
+	}
+	return p, e, warnings, nil
 }

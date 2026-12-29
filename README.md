@@ -39,7 +39,7 @@ Tests that call endpoints one by one miss the failures that live between request
 
 - Not a load test: cases run one after another, because they share test accounts.
 - Not a UI test: it sends what the application sends, but does not open the application.
-- Not a scheduler: run it from cron or CI. It has no notifications of its own; it returns an exit code and writes JSON and JUnit.
+- Not a monitoring system: `smoker watch` repeats the run and writes to Telegram, but there are no graphs and no history. For cron and CI there are the exit code, JSON and JUnit.
 - WebSocket, gRPC and cookies between requests are not supported. Only JSON answers are parsed, any other body is a string.
 
 ## Quick start
@@ -69,6 +69,7 @@ The example opens a public repository through the GitHub API and needs no accoun
 | `smoker check -p <folder> -e <environment>` | Looks for mistakes in the files. Sends nothing. |
 | `smoker list -p <folder> -e <environment>` | Shows the cases. |
 | `smoker run -p <folder> -e <environment>` | Runs them. |
+| `smoker watch -p <folder> -e <environment>` | Runs them on a schedule and tells Telegram what changed. |
 
 Options of `run`:
 
@@ -95,6 +96,31 @@ Exit code: `0` – all is well, `1` – a case failed, `2` – smoker could not 
 A case stops at the first failed step. The exception is a `GET` without `save`: one broken block of a screen does not hide the other mistakes.
 
 Warnings do not fail a case: a slow answer, a repeated request, a difference from the document (unless `openapi.strict` is on).
+
+## On a schedule
+
+```bash
+smoker watch -p my-project -e dev --every 3h --state state/watch.json
+```
+
+The first run starts at once, the next one 3 hours after the start of the previous one. `watch` also takes the options of `run`. It reads the files again before every run and works until it is stopped.
+
+| Option | Meaning |
+| --- | --- |
+| `--every 3h` | Time from start to start, 3 hours by default. |
+| `--before "command"` | Shell command before each run, for example to update the documentation. If it fails, the scenarios are not run. |
+| `--after "command"` | Shell command after each run, even after a failed one. For test data the API cannot delete. |
+| `--state file` | Remembers what is broken, so a restart does not repeat the message. |
+
+Messages go to Telegram when these variables are set:
+
+| Variable | Value |
+| --- | --- |
+| `SMOKER_TELEGRAM_TOKEN` | Token of the bot. |
+| `SMOKER_TELEGRAM_CHAT` | ID of the chat. |
+| `SMOKER_TELEGRAM_THREAD` | Topic of a group, may be absent. |
+
+A message is sent only when something changed: a case broke or works again, a command failed, the run could not start. What stays broken is repeated once a day. When all is well, smoker is silent. A message that did not get through is sent after the next run.
 
 ## Connecting a project
 
@@ -233,6 +259,7 @@ go vet ./... && go test -race ./...
 | `internal/spec` | Compares answers with OpenAPI. |
 | `internal/engine` | Checks the files and runs the cases. |
 | `internal/report` | Console, JSON and JUnit. |
+| `internal/watch` | The schedule and the messages. |
 
 ## License
 
