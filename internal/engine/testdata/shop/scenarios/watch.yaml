@@ -1,0 +1,17 @@
+name: Watching
+profile: tv
+cases:
+  with_phone:
+    title: The TV shows the screen, the phone of the same person signs in
+    run: on_request
+    steps:
+      - GET /screen: 200
+        save: { rows: rows }
+      - isolated:
+          - set: { login: $secret.SHOP_PHONE, password: $secret.SHOP_PASSWORD }
+          - use: sign_in
+          - GET /cart/$cart: 200
+          - POST /logout: 204
+        profile: phone
+        with: { cart: $rows }
+      - GET /screen: 200

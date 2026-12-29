@@ -1,0 +1,6 @@
+bin/
+.env*
+!.env.example
+reports/
+.DS_Store
+.idea/

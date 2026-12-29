@@ -1,0 +1,6 @@
+components:
+  schemas:
+    Cart:
+      type: object
+      required: [ id, total ]
+      properties: { id: { type: integer }, total: { type: number, nullable: true } }

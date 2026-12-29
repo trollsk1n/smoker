@@ -1,0 +1,31 @@
+name: shop
+openapi: { file: openapi.yaml, refs: { /docs/: docs }, components: [ docs/components.yaml ] }
+environments:
+  test: { base_url: "$server/v1", secrets: secrets.env }
+  prod: { base_url: https://shop.example, secrets: secrets.env, protected: true }
+limits: { timeout: 2, slow: 1s }
+retry: { times: 1, delay: 1ms, status: [503] }
+vars:
+  accounts:
+    - { label: phone, login: $secret.SHOP_PHONE, password: $secret.SHOP_PASSWORD }
+    - { label: email, login: $secret.SHOP_EMAIL, password: $secret.SHOP_PASSWORD }
+  week: { $for: "$range(0, 6)", $do: { day: $item } }
+given:
+  signed_in:
+    steps:
+      - set: { login: $secret.SHOP_PHONE, password: $secret.SHOP_PASSWORD }
+      - use: sign_in
+    cleanup:
+      - POST /logout: 204
+        when: $token
+  second_phone:
+    given: [ signed_in ]
+    steps:
+      - isolated:
+          - set: { login: $secret.SHOP_PHONE, password: $secret.SHOP_PASSWORD }
+          - use: sign_in
+groups:
+  sign_in:
+    - POST /login: 200
+      body: { login: $login, password: $password }
+      save: { token: data.token }

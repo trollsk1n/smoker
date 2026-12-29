@@ -1,0 +1,13 @@
+/login:
+  post:
+    responses:
+      "200":
+        content:
+          application/json: { schema: { type: object, required: [ data ] } }
+/cart/{id}:
+  get:
+    responses:
+      "200":
+        content:
+          application/json:
+            schema: { type: object, required: [ data ], properties: { data: { $ref: "#/components/schemas/Cart" } } }

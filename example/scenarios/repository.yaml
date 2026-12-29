@@ -1,0 +1,12 @@
+name: Repository
+profile: web
+cases:
+  open:
+    title: Open a repository and its owner
+    steps:
+      - GET /repos/$repo: 200
+        expect: { full_name: $repo, stargazers_count: { type: integer, min: 1 } }
+        save: { owner: owner.login }
+      - GET /users/$owner: 200
+        expect: { type: Organization }
+      - GET /repos/$repo/missing: 404

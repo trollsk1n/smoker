@@ -1,0 +1,4 @@
+name: web
+headers:
+  Accept: application/vnd.github+json
+  User-Agent: smoker-example

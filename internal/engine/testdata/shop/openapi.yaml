@@ -1,0 +1,10 @@
+openapi: 3.0.3
+info: { title: Shop, version: "1" }
+paths:
+  /login: { $ref: "/docs/paths.yaml#/~1login" }
+  /cart/{id}: { $ref: "/docs/paths.yaml#/~1cart~1%7Bid%7D" }
+  /home: { get: { responses: { "200": { description: ok }, "401": { description: no session } } } }
+  /orders: { get: { responses: { "200": { description: ok } } } }
+  /photo: { post: { responses: { "201": { description: ok } } } }
+  /week: { post: { responses: { "204": { description: ok } } } }
+  /logout: { post: { responses: { "204": { description: ok } } } }

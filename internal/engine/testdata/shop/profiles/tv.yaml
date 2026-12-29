@@ -1,0 +1,7 @@
+name: tv
+base_url: $server/tv               # a client with its own API and document
+openapi: tv.yaml
+vars:
+  set_id: $uuid()
+headers:
+  X-Device: $set_id

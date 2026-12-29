@@ -1,0 +1,9 @@
+# The smallest project: an open API without sign-in. Run: smoker run -p example -e public
+name: example
+
+environments:
+  public:
+    base_url: https://api.github.com
+
+vars:
+  repo: golang/go

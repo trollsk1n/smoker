@@ -1,0 +1,12 @@
+name: phone
+vars:
+  device: { id: $uuid(), os: 2 }
+headers:
+  User-Agent: shop-phone
+  X-Device: $device.id
+auth:
+  - match: [ /login, "GET /public/*" ]
+    value: Basic $base64(concat(device.id, ":x"))
+  - when: $token
+    value: Bearer $token
+  - value: Basic $base64(concat(device.id, ":x"))

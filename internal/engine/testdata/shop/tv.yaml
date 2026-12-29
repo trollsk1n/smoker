@@ -1,0 +1,11 @@
+openapi: 3.1.0
+info: { title: TV, version: "1" }
+paths:
+  /screen:
+    get:
+      responses:
+        "200":
+          description: Main screen.
+          content:
+            application/json:
+              schema: { type: object, required: [ rows ], properties: { rows: { type: integer } } }

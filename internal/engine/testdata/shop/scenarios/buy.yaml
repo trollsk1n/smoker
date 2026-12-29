@@ -1,0 +1,61 @@
+name: Buying
+profile: phone
+cases:
+  by_login:
+    title: A person signs in and opens the cart
+    repeat_for: $accounts
+    steps:
+      - use: sign_in
+        seen: 90%
+      - pause: 60
+      - parallel:
+          - GET /home: 200
+          - GET /cart/5: 200
+            expect: { data.id: 5, data.total: { type: number, min: 1 }, data.error: { exists: false } }
+            save: { cart: data.id, trace: $response.headers.x_request_id }
+      - GET /cart/$cart: 200
+        headers: { X-Trace: $trace }
+      - POST /week: 204
+        body: { days: $week }
+    cleanup:
+      - POST /logout: 204
+        forget: [ token ]
+  second_phone:
+    given: [ second_phone ]
+    steps:
+      - GET /home: 401
+  by_hand:
+    run: manual
+    given: [ real_person ]
+    steps:
+      - GET /home: 200
+  photo:
+    run: on_request
+    steps:
+      - POST /photo: 201
+        form: { type: food }
+        files: { image: { path: secrets.env, type: "image/*", name: a.jpg } }
+        expect: { data: { matches: "^food a.jpg image/\\* [0-9]+$" } }
+  background:
+    run: on_request
+    steps:
+      - GET /orders: 200
+        within: 2
+        expect: { data: { contains: { id: 2, paid: true } } }
+  friend:
+    run: on_request
+    given: [ signed_in ]
+    steps:
+      - set: { cart: 5 }
+      - isolated:
+          - set: { password: $secret.SHOP_PASSWORD }
+          - use: sign_in
+          - GET /cart/$shared: 200
+        as: friend
+        with: { shared: $cart, login: $secret.SHOP_EMAIL }
+      - GET /home: 200
+      - isolated:                    # the same person: still signed in, the cart is remembered
+          - GET /cart/$shared: 200
+          - GET /home: 200
+          - POST /logout: 204
+        as: friend
