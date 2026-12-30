@@ -9,13 +9,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/trollsk1n/smoker/internal/expr"
+	"github.com/trollsk1n/smoker/internal/lang"
 )
 
 // operators of a check: { data.items: { min_length: 1 } }.
 var operators = []string{"exists", "type", "min", "max", "matches", "contains", "one_of", "not", "length", "min_length"}
 
 // check compares the answer with the expect block and returns the differences.
-func check(body any, expected map[string]any) []string {
+func check(texts *lang.Texts, body any, expected map[string]any) []string {
 	paths := make([]string, 0, len(expected))
 	for path := range expected {
 		paths = append(paths, path)
@@ -24,39 +25,39 @@ func check(body any, expected map[string]any) []string {
 	var failed []string
 	for _, path := range paths {
 		actual, found := expr.Path(body, path)
-		if problem := compare(actual, found, expected[path]); problem != "" {
-			failed = append(failed, path+": "+problem)
+		if problem := compare(texts, path, actual, found, expected[path]); problem != "" {
+			failed = append(failed, problem)
 		}
 	}
 	return failed
 }
 
-func compare(actual any, found bool, want any) string {
+func compare(texts *lang.Texts, field string, actual any, found bool, want any) string {
 	rules, ok := want.(map[string]any)
 	if !ok || len(rules) == 0 || !isRules(rules) {
 		switch {
 		case !found:
-			return "the field is missing, expected " + short(want)
+			return texts.T("field_missing_expected", "field", field, "want", short(want))
 		case !expr.Equal(actual, want):
-			return fmt.Sprintf("expected %s, got %s", short(want), short(actual))
+			return texts.T("expected_value", "field", field, "want", short(want), "got", short(actual))
 		}
 		return ""
 	}
 	if want, ok := rules["exists"]; ok {
 		if expr.Truthy(want) != found {
-			return map[bool]string{true: "the field must be absent", false: "the field is missing"}[found]
+			return texts.T(map[bool]string{true: "field_not_absent", false: "field_missing"}[found], "field", field)
 		}
 		if !found {
 			return ""
 		}
 	}
 	if !found {
-		return "the field is missing"
+		return texts.T("field_missing", "field", field)
 	}
 	for _, name := range operators {
 		arg, ok := rules[name]
 		if ok && !satisfies(name, actual, arg) {
-			return fmt.Sprintf("expected %s %s, got %s", name, short(arg), short(actual))
+			return texts.T("expected_rule", "field", field, "rule", name, "want", short(arg), "got", short(actual))
 		}
 	}
 	return ""
@@ -108,7 +109,7 @@ func satisfies(name string, actual, arg any) bool {
 func partly(item, want any) bool {
 	object, ok1 := item.(map[string]any)
 	fields, ok2 := want.(map[string]any)
-	return ok1 && ok2 && len(check(object, fields)) == 0
+	return ok1 && ok2 && len(check(nil, object, fields)) == 0
 }
 
 func sizeOf(v any) int {

@@ -39,7 +39,7 @@ Tests that call endpoints one by one miss the failures that live between request
 
 - Not a load test: cases run one after another, because they share test accounts.
 - Not a UI test: it sends what the application sends, but does not open the application.
-- Not a monitoring system: `smoker watch` repeats the run and writes to Telegram, but there are no graphs and no history. For cron and CI there are the exit code, JSON and JUnit.
+- Not a monitoring system: `smoker watch` repeats the run and writes to Telegram, but there are no graphs and no history. For cron and CI there are the exit code, HTML, JSON and JUnit.
 - WebSocket, gRPC and cookies between requests are not supported. Only JSON answers are parsed, any other body is a string.
 
 ## Quick start
@@ -77,7 +77,9 @@ Options of `run`:
 | --- | --- |
 | `--only android/03` | Only the cases whose ID contains this text. May be repeated, `*` replaces any text. |
 | `-v` | Show every request and warning. |
-| `--json file`, `--junit file` | Write a report. GitLab reads JUnit itself, GitHub needs an action for it. |
+| `--html file` | A page for people: what broke and why, the request and the answer, all the cases by application. One file that also opens on a phone. |
+| `--json file`, `--junit file` | A report for programs. GitLab reads JUnit itself, GitHub needs an action for it. |
+| `--lang ru` | Language of the reports and messages instead of `language` from `smoker.yaml`. |
 | `--real-pace` | Keep the pauses of a person. |
 | `--on-request` | Also run the cases marked `run: on_request`, for example paid ones. |
 | `--allow-protected` | Allow an environment with `protected: true`. |
@@ -122,6 +124,37 @@ Messages go to Telegram when these variables are set:
 
 A message is sent only when something changed: a case broke or works again, a command failed, the run could not start. What stays broken is repeated once a day. When all is well, smoker is silent. A message that did not get through is sent after the next run.
 
+A message groups what broke by application, and the same reason takes one line. When something broke, the text is followed by the page that `--html` writes:
+
+```
+🔴 shop dev: 3 of 40 broken
+Passed 37, skipped 2, 4 min 10 s
+
+iPhone
+✗ Cart: A person adds a thing and changes their mind
+POST /cart: expected 201, got 500 (server error)
+and 2 more with the same error
+
+Details are in the file.
+```
+
+## Language
+
+Reports and messages are in the `language` of `smoker.yaml`, English by default. `en` and `ru` are built in.
+
+Another language is the file `lang/<code>.yaml` in the project, the code stays as it is. Take the keys and the words in `{braces}` from [en.yaml](internal/lang/en.yaml). What the file does not have stays in English, and `smoker check` lists it. The same file changes single texts of a built-in language.
+
+```yaml
+# lang/uz.yaml
+works_again: "Yana ishlayapti: {count}"
+```
+
+The names of scenarios and cases stay as they are in the project. Mistakes in the project files and the log lines of `watch` are always in English.
+
+## Personal data
+
+Reports have `***` instead of the secrets of the environment, tokens and passwords. Emails and phones like `+998…` are hidden too. Add the fields with other personal data to `redact`: `redact: [ phone, birthday ]`.
+
 ## Connecting a project
 
 ```
@@ -136,6 +169,8 @@ my-project/
 
 ```yaml
 name: shop
+language: en                         # reports and messages
+timezone: Asia/Tashkent              # of the times in the reports, UTC by default
 openapi:                             # optional: without it only the expectations are checked
   file: openapi/v1.yaml
   refs: { /docs/: openapi }          # when $ref are site addresses: the folder with their files
@@ -170,6 +205,7 @@ groups:                              # steps for use
 
 ```yaml
 name: ios
+title: iPhone                        # the name of the application in reports and messages
 vars:
   device: { id: $uuid() }            # evaluated once for a case
 headers: { X-Device: $device.id }
@@ -258,7 +294,8 @@ go vet ./... && go test -race ./...
 | `internal/project` | Reads the files of a project. |
 | `internal/spec` | Compares answers with OpenAPI. |
 | `internal/engine` | Checks the files and runs the cases. |
-| `internal/report` | Console, JSON and JUnit. |
+| `internal/report` | Console, HTML, JSON and JUnit. |
+| `internal/lang` | The texts in different languages. |
 | `internal/watch` | The schedule and the messages. |
 
 ## License

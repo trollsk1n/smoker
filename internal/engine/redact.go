@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -12,8 +13,11 @@ import (
 
 const mask = "***"
 
+// personal finds emails and phones with the country code: the answers may have the ones of other people.
+var personal = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}|\+[0-9]{9,15}\b`)
+
 // redactor removes secrets from everything that leaves the engine: values from the secrets file, saved values and
-// JSON fields with secret names.
+// JSON fields with secret names. Bodies also lose the emails and phones of anybody.
 type redactor struct {
 	mu     sync.Mutex
 	names  []string

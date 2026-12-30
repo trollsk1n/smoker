@@ -6,14 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strconv"
 	"time"
 )
-
-// longestMessage is what Telegram accepts, in characters.
-const longestMessage = 4096
 
 // Telegram sends the messages to a chat through a bot.
 type Telegram struct {
@@ -24,30 +23,49 @@ type Telegram struct {
 	Wait   time.Duration
 }
 
-// Send sends the text and repeats twice when Telegram is not reachable or asks to wait. The errors never have the
-// token.
-func (t Telegram) Send(ctx context.Context, text string) error {
-	if runes := []rune(text); len(runes) > longestMessage {
-		text = string(runes[:longestMessage-1]) + "…"
-	}
-	message := map[string]any{"chat_id": t.Chat, "text": text, "link_preview_options": map[string]any{"is_disabled": true}}
+// Send sends the text and then the file. Each one is repeated twice when Telegram is not reachable or asks to wait.
+// The errors never have the token.
+func (t Telegram) Send(ctx context.Context, m Message) error {
+	fields := map[string]string{"chat_id": t.Chat}
 	if t.Thread != "" {
-		thread, err := strconv.Atoi(t.Thread)
-		if err != nil {
+		if _, err := strconv.Atoi(t.Thread); err != nil {
 			return errors.New("telegram: the topic must be a number")
 		}
-		message["message_thread_id"] = thread
+		fields["message_thread_id"] = t.Thread
 	}
-	body, err := json.Marshal(message)
-	if err != nil {
+	text := maps.Clone(fields)
+	text["text"], text["parse_mode"], text["link_preview_options"] = m.Text, "HTML", `{"is_disabled":true}`
+	if err := t.call(ctx, "sendMessage", text, "", nil); err != nil || len(m.File) == 0 {
 		return err
 	}
+	// People already know what happened: without the file the message is still a message, it must not come twice.
+	fields["disable_notification"] = "true"
+	if err := t.call(ctx, "sendDocument", fields, m.FileName, m.File); err != nil {
+		return fmt.Errorf("%w: %w", ErrFile, err)
+	}
+	return nil
+}
+
+// ErrFile tells that the text was sent and the file was not.
+var ErrFile = errors.New("the report was not sent")
+
+func (t Telegram) call(ctx context.Context, method string, fields map[string]string, name string, file []byte) error {
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	for key, value := range fields {
+		_ = form.WriteField(key, value) // a buffer does not fail
+	}
+	if file != nil {
+		part, _ := form.CreateFormFile("document", name)
+		_, _ = part.Write(file)
+	}
+	_ = form.Close()
 	wait := t.Wait
 	if wait == 0 {
 		wait = 5 * time.Second
 	}
 	for attempt := 1; ; attempt++ {
-		again, err := t.post(ctx, body)
+		again, err := t.post(ctx, method, form.FormDataContentType(), body.Bytes())
 		if err == nil || !again || attempt == 3 {
 			return err
 		}
@@ -59,18 +77,18 @@ func (t Telegram) Send(ctx context.Context, text string) error {
 	}
 }
 
-func (t Telegram) post(ctx context.Context, body []byte) (again bool, err error) {
+func (t Telegram) post(ctx context.Context, method, contentType string, body []byte) (again bool, err error) {
 	api := t.API
 	if api == "" {
 		api = "https://api.telegram.org"
 	}
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, api+"/bot"+t.Token+"/sendMessage", bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, api+"/bot"+t.Token+"/"+method, bytes.NewReader(body))
 	if err != nil {
 		return false, errors.New("telegram: the token is not valid")
 	}
-	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Content-Type", contentType)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		// The text of url.Error has the address, and the token is a part of it.

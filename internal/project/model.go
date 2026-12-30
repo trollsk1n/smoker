@@ -12,6 +12,8 @@ import (
 type Project struct {
 	Dir          string
 	Name         string
+	Language     string         // of the reports and messages
+	Timezone     *time.Location // of the times in them
 	OpenAPI      OpenAPI
 	Environments map[string]*Environment
 	Limits       Limits
@@ -77,6 +79,7 @@ type Retry struct {
 // Profile is a client of the API: an application, a site, a TV.
 type Profile struct {
 	Name    string
+	Title   string // for people: iPhone
 	File    string
 	BaseURL string // instead of the one of the environment, when the client has its own API
 	OpenAPI string // instead of the common document

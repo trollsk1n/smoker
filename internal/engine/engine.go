@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/trollsk1n/smoker/internal/expr"
+	"github.com/trollsk1n/smoker/internal/lang"
 	"github.com/trollsk1n/smoker/internal/project"
 	"github.com/trollsk1n/smoker/internal/spec"
 )
@@ -27,6 +28,7 @@ type Options struct {
 	RealPace  bool     // keep the pauses of a person
 	OnRequest bool     // also the cases marked as run: on_request
 	OnCase    func(*CaseResult)
+	Texts     *lang.Texts // the language of the report, English by default
 }
 
 // Engine runs a project in one environment.
@@ -257,18 +259,18 @@ type caseRun struct {
 
 func (e *Engine) runCase(ctx context.Context, p planned) *CaseResult {
 	result := &CaseResult{
-		ID: p.id, Scenario: p.scenario.Name, Title: p.item.Title, Profile: p.scenario.Profile, Pos: p.item.Pos,
+		ID: p.id, Scenario: p.scenario.Name, Title: p.item.Title, Profile: p.scenario.Profile, App: e.project.Profiles[p.scenario.Profile].Title, Pos: p.item.Pos,
 		Status: Passed, Started: time.Now(), Steps: []*StepResult{}, KnownProblems: p.item.KnownProblems,
 	}
 	switch {
 	case p.item.Manual:
-		result.Status, result.Reason = Skipped, "manual"
+		result.Status, result.Reason = Skipped, e.options.Texts.T("manual")
 		return result
 	case p.item.OnRequest && !e.options.OnRequest:
-		result.Status, result.Reason = Skipped, "on request"
+		result.Status, result.Reason = Skipped, e.options.Texts.T("on_request")
 		return result
 	case ctx.Err() != nil:
-		result.Status, result.Reason = Skipped, "the run was stopped"
+		result.Status, result.Reason = Skipped, e.options.Texts.T("stopped")
 		return result
 	}
 	r := &caseRun{engine: e, values: p.values, result: result, client: newClient(e.project)}
@@ -292,7 +294,7 @@ func (e *Engine) runCase(ctx context.Context, p planned) *CaseResult {
 		r.sequence(cleanup, vars, "cleanup", recipe.Cleanup)
 	}
 	if result.Status == Passed && r.failed("cleanup") {
-		result.Status, result.Reason = Failed, "the cleanup failed, test data may be left"
+		result.Status, result.Reason = Failed, e.options.Texts.T("cleanup_failed")
 	}
 	sort.SliceStable(result.Steps, func(i, j int) bool { return result.Steps[i].Started.Before(result.Steps[j].Started) })
 	result.Duration = time.Since(result.Started)
@@ -312,7 +314,7 @@ func (r *caseRun) prepare(ctx context.Context, vars *scope, names []string, read
 		*ready = append(*ready, recipe)
 		phase := "given " + name
 		if r.sequence(ctx, vars, phase, recipe.Steps); r.failed(phase) {
-			r.result.Reason = "could not prepare: " + name
+			r.result.Reason = r.engine.options.Texts.T("could_not_prepare", "name", name)
 			return false
 		}
 	}
@@ -328,7 +330,7 @@ func (r *caseRun) failed(phase string) bool {
 func (r *caseRun) record(s *StepResult) {
 	for _, list := range [][]string{s.Problems, s.Warnings} {
 		for i := range list {
-			list[i] = r.engine.redact.text(list[i])
+			list[i] = personal.ReplaceAllString(r.engine.redact.text(list[i]), mask)
 		}
 	}
 	s.Name = r.engine.redact.text(s.Name)
@@ -342,7 +344,7 @@ func (r *caseRun) record(s *StepResult) {
 func (r *caseRun) sequence(ctx context.Context, vars *scope, phase string, steps []*project.Step) bool {
 	for _, step := range steps {
 		if ctx.Err() != nil {
-			r.record(&StepResult{Phase: phase, Pos: step.Pos, Name: "stopped", Started: time.Now(), Problems: []string{"the run was stopped"}})
+			r.record(&StepResult{Phase: phase, Pos: step.Pos, Name: "stopped", Started: time.Now(), Problems: []string{r.engine.options.Texts.T("stopped")}})
 			return false
 		}
 		if !r.step(ctx, vars, phase, step) {

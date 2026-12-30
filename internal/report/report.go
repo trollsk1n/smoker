@@ -12,12 +12,14 @@ import (
 	"time"
 
 	"github.com/trollsk1n/smoker/internal/engine"
+	"github.com/trollsk1n/smoker/internal/lang"
 )
 
 // Console prints the cases while the run goes on.
 type Console struct {
 	Out     io.Writer
 	Verbose bool
+	Texts   *lang.Texts
 }
 
 var marks = map[engine.Status]string{engine.Passed: "✓", engine.Failed: "✗", engine.Blocked: "!", engine.Skipped: "–"}
@@ -42,7 +44,7 @@ func (c Console) Case(r *engine.CaseResult) {
 			if len(s.Problems) > 0 {
 				mark = "✗"
 			}
-			fmt.Fprintf(c.Out, "    %s %-8s %s", mark, phase(s.Phase), s.Name)
+			fmt.Fprintf(c.Out, "    %s %-8s %s", mark, c.Texts.T(phase(s.Phase)), s.Name)
 			if s.Status != 0 {
 				fmt.Fprintf(c.Out, " → %d, %s", s.Status, round(s.Duration))
 			}
@@ -57,7 +59,7 @@ func (c Console) Case(r *engine.CaseResult) {
 			}
 		}
 		if bad && len(s.Problems) > 0 {
-			for _, line := range [][2]string{{"request", s.Request}, {"response", s.Response}, {"id", s.TraceID}} {
+			for _, line := range [][2]string{{c.Texts.T("request"), s.Request}, {c.Texts.T("response"), s.Response}, {c.Texts.T("request_id"), s.TraceID}} {
 				if line[1] != "" && line[1] != "null" {
 					fmt.Fprintf(c.Out, "        %s: %s\n", line[0], line[1])
 				}
@@ -68,55 +70,71 @@ func (c Console) Case(r *engine.CaseResult) {
 
 // Summary prints the totals and the warnings, one line for the same warning of many requests.
 func (c Console) Summary(r *engine.Report) {
-	type warning struct {
-		text  string
-		count int
-	}
-	var warnings []*warning
-	index := map[string]*warning{}
-	requests := 0
-	for _, item := range r.Cases {
-		for _, s := range item.Steps {
-			if s.Status != 0 {
-				requests++
-			}
-			for _, w := range s.Warnings {
-				if strings.HasPrefix(w, "slow: ") {
-					w = "slow answer"
-				}
-				text := s.Name + ": " + w
-				if index[text] == nil {
-					index[text] = &warning{text: text}
-					warnings = append(warnings, index[text])
-				}
-				index[text].count++
-			}
-		}
-	}
-	if len(warnings) > 0 {
-		fmt.Fprintf(c.Out, "\nWarnings:\n")
+	if warnings := warningsOf(r, c.Texts); len(warnings) > 0 {
+		fmt.Fprintf(c.Out, "\n%s:\n", c.Texts.T("warnings"))
 		for _, w := range warnings {
-			fmt.Fprintf(c.Out, "  ~ %s", w.text)
-			if w.count > 1 {
-				fmt.Fprintf(c.Out, "  ×%d", w.count)
+			fmt.Fprintf(c.Out, "  ~ %s: %s", w.Step, w.Text)
+			if w.Count > 1 {
+				fmt.Fprintf(c.Out, "  ×%d", w.Count)
 			}
 			fmt.Fprintln(c.Out)
 		}
 	}
 	waited := ""
 	if r.Waited > 0 {
-		waited = fmt.Sprintf(", %s of them waiting for limits.rate", round(r.Waited))
+		waited = ", " + c.Texts.T("duration_waited", "time", c.Texts.Duration(r.Waited))
 	}
-	fmt.Fprintf(c.Out, "\n%s, %s: %d passed, %d failed, %d blocked, %d skipped; %d requests in %s%s\n",
-		r.Project, r.Environment, r.Count(engine.Passed), r.Count(engine.Failed), r.Count(engine.Blocked),
-		r.Count(engine.Skipped), requests, round(r.Duration), waited)
+	fmt.Fprintf(c.Out, "\n%s, %s: ", r.Project, r.Environment)
+	for _, status := range []engine.Status{engine.Passed, engine.Failed, engine.Blocked, engine.Skipped} {
+		fmt.Fprintf(c.Out, "%s %d, ", c.Texts.T(string(status)), r.Count(status))
+	}
+	fmt.Fprintf(c.Out, "%s %d; %s%s\n", c.Texts.T("requests"), requestsOf(r), c.Texts.Duration(r.Duration), waited)
 }
 
 func phase(name string) string {
 	if strings.HasPrefix(name, "given") {
-		return "given"
+		return "phase_given"
 	}
-	return name
+	return "phase_" + name
+}
+
+func requestsOf(r *engine.Report) int {
+	n := 0
+	for _, c := range r.Cases {
+		for _, s := range c.Steps {
+			if s.Status != 0 {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// warning is the same warning of one or many requests.
+type warning struct {
+	Step, Text string
+	Count      int
+}
+
+func warningsOf(r *engine.Report, texts *lang.Texts) []*warning {
+	var list []*warning
+	index := map[warning]*warning{}
+	for _, item := range r.Cases {
+		for _, s := range item.Steps {
+			for i, text := range s.Warnings {
+				if s.Slow && i == 0 {
+					text = texts.T("slow_answer")
+				}
+				key := warning{Step: s.Name, Text: text}
+				if index[key] == nil {
+					index[key] = &key
+					list = append(list, index[key])
+				}
+				index[key].Count++
+			}
+		}
+	}
+	return list
 }
 
 func round(d time.Duration) time.Duration {

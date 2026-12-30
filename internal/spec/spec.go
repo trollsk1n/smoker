@@ -287,6 +287,9 @@ func (o *Operation) Documented(status int) (bool, error) {
 	return node != nil, err
 }
 
+// ErrStatus tells that the documentation has no answer with this status.
+var ErrStatus = errors.New("the status is not documented")
+
 // Check compares the answer with the document and returns the differences in plain words.
 func (o *Operation) Check(status int, body any) ([]string, error) {
 	o.spec.mu.Lock()
@@ -296,7 +299,7 @@ func (o *Operation) Check(status int, body any) ([]string, error) {
 		return nil, err
 	}
 	if response == nil {
-		return []string{fmt.Sprintf("status %d is not documented", status)}, nil
+		return nil, ErrStatus
 	}
 	content, _ := response["content"].(map[string]any)
 	for mime, media := range content {

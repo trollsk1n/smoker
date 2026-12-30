@@ -2,6 +2,7 @@ package project
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -31,6 +32,8 @@ type recipeFile struct {
 
 type projectFile struct {
 	Name         string                  `yaml:"name"`
+	Language     string                  `yaml:"language"`
+	Timezone     string                  `yaml:"timezone"`
 	OpenAPI      OpenAPI                 `yaml:"openapi"`
 	Environments map[string]*Environment `yaml:"environments"`
 	Limits       Limits                  `yaml:"limits"`
@@ -43,6 +46,7 @@ type projectFile struct {
 
 type profileFile struct {
 	Name    string                `yaml:"name"`
+	Title   string                `yaml:"title"`
 	BaseURL string                `yaml:"base_url"`
 	OpenAPI string                `yaml:"openapi"`
 	Vars    map[string]any        `yaml:"vars"`
@@ -107,13 +111,21 @@ func (l *loader) project() *Project {
 		return nil
 	}
 	p := &Project{
-		Dir: l.dir, Name: f.Name, OpenAPI: f.OpenAPI, Environments: f.Environments, Limits: f.Limits,
+		Dir: l.dir, Name: f.Name, Language: f.Language, Timezone: time.UTC, OpenAPI: f.OpenAPI, Environments: f.Environments, Limits: f.Limits,
 		Retry:  Retry{Times: 1, Delay: Duration(2 * time.Second), Status: []int{502, 503, 504}},
 		Redact: append([]string{"token", "password", "secret", "authorization", "api_key"}, f.Redact...),
 		Vars:   normalMap(f.Vars), Profiles: map[string]*Profile{},
 	}
 	if p.Name == "" {
 		l.fail(FileName, "name is required")
+	}
+	if f.Timezone != "" {
+		zone, err := time.LoadLocation(f.Timezone)
+		if err != nil {
+			l.fail(FileName, "timezone: %v", err)
+		} else {
+			p.Timezone = zone
+		}
 	}
 	if p.Limits.Timeout == 0 {
 		p.Limits.Timeout = Duration(30 * time.Second)
@@ -148,7 +160,7 @@ func (l *loader) project() *Project {
 			pf.Name = strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))
 		}
 		profile := &Profile{
-			Name: pf.Name, File: file, BaseURL: pf.BaseURL, OpenAPI: pf.OpenAPI, Vars: normalMap(pf.Vars), Headers: pf.Headers, Auth: pf.Auth,
+			Name: pf.Name, Title: cmp.Or(pf.Title, pf.Name), File: file, BaseURL: pf.BaseURL, OpenAPI: pf.OpenAPI, Vars: normalMap(pf.Vars), Headers: pf.Headers, Auth: pf.Auth,
 			Groups: maps.Clone(p.Groups), Given: maps.Clone(p.Given),
 		}
 		maps.Copy(profile.Groups, l.groups(file, pf.Groups))

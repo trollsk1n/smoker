@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="{{.Lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Report.Project}} {{.Report.Environment}} · {{.Started}}</title>
+<style>
+:root { color-scheme: light dark; --bg: #f6f7f8; --card: #fff; --text: #1d2126; --soft: #626b76; --line: #dfe3e7;
+  --good: #1a7f4b; --bad: #c4302b; --wait: #96610a; --code: #f0f2f4; }
+@media (prefers-color-scheme: dark) { :root { --bg: #15181b; --card: #1e2226; --text: #e7eaed; --soft: #9aa4ae; --line: #32383e;
+  --good: #56c288; --bad: #ff7b72; --wait: #e0a748; --code: #272c31; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 860px; margin: 0 auto; padding: 20px 16px 48px; }
+h1 { font-size: 1.5rem; line-height: 1.25; margin: 0; }
+h2 { font-size: 1.15rem; margin: 32px 0 10px; }
+h3 { font-size: 1rem; margin: 18px 0 4px; }
+p { margin: 4px 0; }
+.soft { color: var(--soft); font-size: .9rem; }
+.totals { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 16px 0 0; padding: 0; list-style: none; }
+.totals b { font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+.passed { color: var(--good); } .failed { color: var(--bad); } .blocked { color: var(--wait); } .skipped { color: var(--soft); }
+.card, details.app { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin: 10px 0; }
+code, pre { font: .86rem/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+code { overflow-wrap: anywhere; }
+pre { background: var(--code); border-radius: 6px; padding: 10px; margin: 4px 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 340px; overflow-y: auto; }
+summary { cursor: pointer; }
+details.app > summary { font-weight: 600; }
+ul.cases { list-style: none; margin: 0; padding: 0; }
+ul.cases > li { padding: 5px 0 5px 24px; position: relative; }
+ul.cases > li > .mark { position: absolute; left: 2px; font-weight: 700; }
+.step { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+.problem { color: var(--bad); overflow-wrap: anywhere; }
+.warnings li { margin: 4px 0; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+<h1>{{.Report.Project}} {{.Report.Environment}}</h1>
+<p class="soft">{{.Started}} · {{duration .Report.Duration}}{{if .Report.Waited}}, {{t "duration_waited" "time" (duration .Report.Waited)}}{{end}} · {{t "requests"}}: {{.Requests}}</p>
+<ul class="totals">
+{{- range .Counts}}
+<li><b class="{{.}}">{{$.Report.Count .}}</b> {{status .}}</li>
+{{- end}}
+</ul>
+
+{{if .Causes}}
+<h2>{{t "what_broke"}}</h2>
+{{range .Causes}}
+<section class="card">
+{{if .Step}}<p><code>{{.Request}}</code></p>{{end}}
+<p class="problem">{{cause .}}</p>
+{{if gt (len .Cases) 1}}<p class="soft">{{t "affected" "count" (len .Cases)}}</p>{{end}}
+{{range .Cases}}
+<details>
+<summary><span class="{{.Status}}">{{mark .Status}}</span> {{.App}} · {{.Scenario}}{{if .Title}}: {{.Title}}{{end}}{{with variant .ID}} ({{.}}){{end}}</summary>
+{{template "broken" .}}
+</details>
+{{end}}
+</section>
+{{end}}
+<p class="soft">{{t "hidden"}}</p>
+{{else}}
+<p class="passed">{{t "all_passed"}}</p>
+{{end}}
+
+<h2>{{t "all_checks"}}</h2>
+{{range .Apps}}
+<details class="app"{{if .Broken}} open{{end}}>
+<summary>{{.Name}} <span class="soft">{{.Total}}{{if .Broken}}, <span class="failed">{{t "failed"}} {{.Broken}}</span>{{end}}</span></summary>
+{{range .Scenarios}}
+<h3>{{.Name}}</h3>
+<ul class="cases">
+{{- range .Cases}}
+<li><span class="mark {{.Status}}" title="{{status .Status}}">{{mark .Status}}</span>{{or .Title .ID}}{{with variant .ID}} <span class="soft">({{.}})</span>{{end}}{{if eq .Status "skipped"}} <span class="soft">– {{.Reason}}</span>{{end}}</li>
+{{- end}}
+</ul>
+{{end}}
+</details>
+{{end}}
+
+{{if .Warnings}}
+<h2>{{t "warnings"}}</h2>
+<p class="soft">{{t "warnings_why"}}</p>
+<details class="card">
+<summary>{{len .Warnings}}</summary>
+<ul class="warnings">
+{{- range .Warnings}}
+<li><code>{{.Step}}</code><br>{{.Text}}{{if gt .Count 1}} <span class="soft">×{{.Count}}</span>{{end}}</li>
+{{- end}}
+</ul>
+</details>
+{{end}}
+</main>
+</body>
+</html>
+{{define "broken"}}
+{{if .Reason}}<p>{{.Reason}}</p>{{end}}
+{{range .Steps}}{{if .Problems}}
+<div class="step">
+<p><code>{{.Name}}</code>{{if .Status}} → {{answer .Status}}, {{duration .Duration}}{{end}} <span class="soft">· {{phase .Phase}}</span></p>
+{{range .Problems}}<p class="problem">{{.}}</p>{{end}}
+{{if and .Request (ne .Request "null")}}<p class="soft">{{t "request"}}</p><pre>{{body .Request}}</pre>{{end}}
+{{if and .Response (ne .Response "null")}}<p class="soft">{{t "response"}}</p><pre>{{body .Response}}</pre>{{end}}
+<p class="soft">{{if .TraceID}}{{t "request_id"}}: <code>{{.TraceID}}</code> · {{end}}{{t "place"}}: <code>{{.Pos}}</code></p>
+</div>
+{{end}}{{end}}
+{{if .KnownProblems}}<p class="soft">{{t "known_problems"}}: {{range $i, $p := .KnownProblems}}{{if $i}}; {{end}}{{$p}}{{end}}</p>{{end}}
+<p class="soft"><code>{{.ID}}</code></p>
+{{end}}

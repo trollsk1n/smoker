@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -11,8 +12,10 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	_ "time/tzdata" // timezone of a project, also where the system has no time zones
 
 	"github.com/trollsk1n/smoker/internal/engine"
+	"github.com/trollsk1n/smoker/internal/lang"
 	"github.com/trollsk1n/smoker/internal/project"
 	"github.com/trollsk1n/smoker/internal/report"
 	"github.com/trollsk1n/smoker/internal/watch"
@@ -55,11 +58,13 @@ func run(args []string) (int, error) {
 	onRequest := flags.Bool("on-request", false, "also run the cases marked as run: on_request")
 	allowProtected := flags.Bool("allow-protected", false, "allow an environment marked as protected")
 	jsonPath := flags.String("json", "", "write the report to a JSON `file`")
+	htmlPath := flags.String("html", "", "write the report as a page for people to an HTML `file`")
 	junitPath := flags.String("junit", "", "write the report to a JUnit `file`")
 	every := flags.Duration("every", 3*time.Hour, "watch: `time` from the start of one run to the start of the next one")
 	before := flags.String("before", "", "watch: shell `command` before each run, for example to update the documentation")
 	after := flags.String("after", "", "watch: shell `command` after each run, for example to delete the test data")
 	state := flags.String("state", "", "watch: `file` that keeps what is broken when smoker is restarted")
+	language := flags.String("lang", "", "`language` of the reports and messages instead of the one in "+project.FileName+": "+strings.Join(lang.Builtin(), ", ")+" or a file of the project, lang/<code>.yaml")
 	var only patterns
 	flags.Var(&only, "only", "run the cases whose `ID` contains this text or matches the * pattern; may be repeated")
 	flags.Usage = func() {
@@ -79,9 +84,13 @@ func run(args []string) (int, error) {
 		return 2, fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
 
-	console := report.Console{Out: os.Stdout, Verbose: *verbose}
-	options := engine.Options{Only: only, RealPace: *realPace, OnRequest: *onRequest, OnCase: console.Case}
-	p, e, warnings, err := load(*dir, *environment, options)
+	console := &report.Console{Out: os.Stdout, Verbose: *verbose}
+	options := engine.Options{Only: only, RealPace: *realPace, OnRequest: *onRequest, OnCase: func(c *engine.CaseResult) { console.Case(c) }}
+	load := func() (*project.Project, *engine.Engine, []string, error) {
+		return load(*dir, *environment, *language, &options)
+	}
+	p, e, warnings, err := load()
+	console.Texts = options.Texts
 	// watch reads the files before every run and tells about their mistakes itself.
 	if err != nil && args[0] != "watch" {
 		return 2, err
@@ -126,6 +135,9 @@ func run(args []string) (int, error) {
 		if *jsonPath != "" {
 			err = report.JSON(*jsonPath, result)
 		}
+		if *htmlPath != "" {
+			err = errors.Join(err, report.HTMLFile(*htmlPath, result, options.Texts, p.Timezone))
+		}
 		if *junitPath != "" {
 			err = errors.Join(err, report.JUnit(*junitPath, result))
 		}
@@ -134,14 +146,16 @@ func run(args []string) (int, error) {
 
 	if args[0] == "watch" {
 		w := &watch.Watcher{
-			Name: *environment, Every: *every, Before: *before, After: *after, State: *state, Log: os.Stdout,
-			Run: func(ctx context.Context) (*engine.Report, error) {
-				// The command before the run may have changed the files.
-				if p, e, _, err = load(*dir, *environment, options); err != nil {
-					return nil, err
-				}
-				return run(ctx)
-			},
+			Name: *environment, Every: *every, Before: *before, After: *after, State: *state, Log: os.Stdout, Texts: options.Texts,
+		}
+		w.Run = func(ctx context.Context) (*engine.Report, error) {
+			// The command before the run may have changed the files.
+			var err error
+			if p, e, _, err = load(); err != nil {
+				return nil, err
+			}
+			console.Texts, w.Texts, w.Zone = options.Texts, options.Texts, p.Timezone
+			return run(ctx)
 		}
 		if p != nil {
 			w.Name = p.Name + " " + *environment
@@ -171,18 +185,26 @@ func run(args []string) (int, error) {
 }
 
 // load reads the project and looks for mistakes in its files.
-func load(dir, environment string, options engine.Options) (*project.Project, *engine.Engine, []string, error) {
+func load(dir, environment, language string, options *engine.Options) (*project.Project, *engine.Engine, []string, error) {
 	p, err := project.Load(dir)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	e, err := engine.New(p, environment, options)
+	texts, err := lang.Load(dir, cmp.Or(language, p.Language))
+	if err != nil {
+		return p, nil, nil, err
+	}
+	options.Texts = texts
+	e, err := engine.New(p, environment, *options)
 	if err != nil {
 		return p, nil, nil, err
 	}
 	mistakes, warnings := e.Check()
 	if len(mistakes) > 0 {
 		return p, nil, nil, fmt.Errorf("%s\n%d mistakes in the project files", strings.Join(mistakes, "\n"), len(mistakes))
+	}
+	if n := len(texts.Missing); n > 0 {
+		warnings = append(warnings, fmt.Sprintf("language %s: %d texts are not translated and stay in English: %s", texts.Code, n, strings.Join(texts.Missing, ", ")))
 	}
 	return p, e, warnings, nil
 }

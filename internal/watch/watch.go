@@ -9,25 +9,17 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/trollsk1n/smoker/internal/engine"
+	"github.com/trollsk1n/smoker/internal/lang"
 )
 
-const (
-	// remindAfter: what is still broken is repeated this long after the last message.
-	remindAfter = 24 * time.Hour
-	// shown is how many cases one message describes; the rest is a number.
-	shown = 8
-	// longest line of a problem in a message.
-	longest = 300
-)
+// remindAfter: what is still broken is repeated this long after the last message.
+const remindAfter = 24 * time.Hour
 
 // Watcher runs the scenarios again and again.
 type Watcher struct {
@@ -37,8 +29,10 @@ type Watcher struct {
 	After  string        // shell command after each run, for example to delete the test data
 	State  string        // file that keeps what is broken between the runs and the restarts; empty = memory only
 	Run    func(ctx context.Context) (*engine.Report, error)
-	Send   func(ctx context.Context, text string) error // nil = nobody is told
+	Send   func(ctx context.Context, m Message) error // nil = nobody is told
 	Log    io.Writer
+	Texts  *lang.Texts    // the language of the messages; Run may change it
+	Zone   *time.Location // of the times in the report
 	Now    func() time.Time
 
 	memory state
@@ -46,15 +40,39 @@ type Watcher struct {
 
 // state is what the watcher remembers between the runs.
 type state struct {
-	LastRun  time.Time         `json:"last_run"`
-	Told     time.Time         `json:"told,omitzero"`      // the last message
-	Problems map[string]string `json:"problems,omitempty"` // ID -> title of what is broken and already told about
+	LastRun  time.Time        `json:"last_run"`
+	Told     time.Time        `json:"told,omitzero"`      // the last message
+	Problems map[string]known `json:"problems,omitempty"` // ID -> what is broken and already told about
+}
+
+// known is enough to write later that the case works again, even when it is not in the project anymore.
+type known struct {
+	App      string `json:"app,omitempty"`
+	Scenario string `json:"scenario,omitempty"`
+	Title    string `json:"title"`
+}
+
+// UnmarshalJSON also reads the state of smoker 0.2, where a problem was only its title.
+func (k *known) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		return json.Unmarshal(data, &k.Title)
+	}
+	type plain known
+	return json.Unmarshal(data, (*plain)(k))
 }
 
 // problem is one broken thing: a case, or a run that could not be done.
 type problem struct {
-	id, title string
-	lines     []string
+	id   string
+	item *engine.CaseResult // nil for the run itself
+	err  error              // why the run could not be done
+}
+
+func (p problem) known() known {
+	if p.item == nil {
+		return known{}
+	}
+	return known{App: p.item.App, Scenario: p.item.Scenario, Title: p.item.Title}
 }
 
 // Loop runs until ctx is done. The first run starts at once.
@@ -93,18 +111,20 @@ func (w *Watcher) once(ctx context.Context) error {
 	var problems []problem
 	err := w.command(ctx, w.Before)
 	if err != nil {
-		problems = append(problems, problem{id: "before", title: "The command before the run failed", lines: []string{err.Error()}})
+		problems = append(problems, problem{id: "before", err: err})
 	} else if report, err = w.Run(ctx); err != nil {
-		problems = append(problems, problem{id: "run", title: "The run could not start", lines: []string{err.Error()}})
+		problems = append(problems, problem{id: "run", err: err})
 	} else {
-		problems = append(problems, broken(report)...)
+		for _, c := range report.Broken() {
+			problems = append(problems, problem{id: c.ID, item: c})
+		}
 	}
 	// The data of a stopped run is deleted by the next one.
 	if ctx.Err() != nil {
 		return nil
 	}
 	if err := w.command(ctx, w.After); err != nil && ctx.Err() == nil {
-		problems = append(problems, problem{id: "after", title: "The command after the run failed", lines: []string{err.Error()}})
+		problems = append(problems, problem{id: "after", err: err})
 	}
 
 	last, err := w.load()
@@ -113,15 +133,15 @@ func (w *Watcher) once(ctx context.Context) error {
 	}
 	next := state{LastRun: w.now(), Told: last.Told, Problems: last.Problems}
 	var failed error
-	if text := w.message(last, report, problems); text != "" {
+	if m := w.message(last, report, problems); m.Text != "" {
 		if w.Send != nil {
-			failed = w.Send(ctx, text)
+			failed = w.Send(ctx, m)
 		}
 		// What could not be told stays new for the next run.
-		if failed == nil {
-			next.Told, next.Problems = next.LastRun, map[string]string{}
+		if failed == nil || errors.Is(failed, ErrFile) {
+			next.Told, next.Problems = next.LastRun, map[string]known{}
 			for _, p := range problems {
-				next.Problems[p.id] = p.title
+				next.Problems[p.id] = p.known()
 			}
 		}
 	}
@@ -137,104 +157,6 @@ func (w *Watcher) command(ctx context.Context, line string) error {
 	cmd.Stdout, cmd.Stderr = w.Log, w.Log
 	cmd.WaitDelay = 5 * time.Second
 	return cmd.Run()
-}
-
-// broken lists the cases that did not pass.
-func broken(r *engine.Report) []problem {
-	var list []problem
-	for _, c := range r.Cases {
-		if c.Status != engine.Failed && c.Status != engine.Blocked {
-			continue
-		}
-		p := problem{id: c.ID, title: c.Title}
-		if c.Reason != "" {
-			p.lines = append(p.lines, c.Reason)
-		}
-		for _, s := range c.Steps {
-			if len(s.Problems) == 0 {
-				continue
-			}
-			line := s.Name + ": " + s.Problems[0]
-			if s.TraceID != "" {
-				line += " (id " + s.TraceID + ")"
-			}
-			p.lines = append(p.lines, line)
-		}
-		list = append(list, p)
-	}
-	return list
-}
-
-// message describes what changed since the last message; empty when there is nothing to tell.
-func (w *Watcher) message(last state, r *engine.Report, problems []problem) string {
-	var fresh, still []problem
-	now := map[string]bool{}
-	for _, p := range problems {
-		now[p.id] = true
-		if _, known := last.Problems[p.id]; known {
-			still = append(still, p)
-		} else {
-			fresh = append(fresh, p)
-		}
-	}
-	var fixed []problem
-	// Without a report nothing is known about the cases: they are neither fixed nor broken.
-	for _, id := range slices.Sorted(maps.Keys(last.Problems)) {
-		if !now[id] && (r != nil || id == "before" || id == "run" || id == "after") {
-			fixed = append(fixed, problem{id: id, title: last.Problems[id]})
-		}
-	}
-	remind := len(still) > 0 && w.now().Sub(last.Told) >= remindAfter
-	if len(fresh)+len(fixed) == 0 && !remind {
-		return ""
-	}
-
-	var b strings.Builder
-	mark := "🔴"
-	if len(problems) == 0 {
-		mark = "🟢"
-	}
-	fmt.Fprintf(&b, "%s %s", mark, w.Name)
-	if r != nil {
-		fmt.Fprintf(&b, "\n✓ %d  ✗ %d  – %d  %s", r.Count(engine.Passed), r.Count(engine.Failed)+r.Count(engine.Blocked),
-			r.Count(engine.Skipped), r.Duration.Round(time.Second))
-	}
-	section(&b, "Broken", "✗", fresh, true)
-	section(&b, "Works again", "✓", fixed, false)
-	section(&b, "Still broken", "✗", still, remind)
-	return b.String()
-}
-
-func section(b *strings.Builder, title, mark string, list []problem, details bool) {
-	if len(list) == 0 {
-		return
-	}
-	fmt.Fprintf(b, "\n\n%s: %d", title, len(list))
-	for i, p := range list {
-		if i == shown {
-			fmt.Fprintf(b, "\n… and %d more", len(list)-shown)
-			return
-		}
-		fmt.Fprintf(b, "\n%s %s", mark, p.id)
-		if p.title != "" {
-			fmt.Fprintf(b, "\n   %s", p.title)
-		}
-		if details {
-			// The first steps tell enough, the rest is in the report.
-			for _, line := range p.lines[:min(len(p.lines), 2)] {
-				fmt.Fprintf(b, "\n   %s", cut(line, longest))
-			}
-		}
-	}
-}
-
-// cut shortens a text to n characters and one line.
-func cut(text string, n int) string {
-	text = strings.Join(strings.Fields(text), " ")
-	if runes := []rune(text); len(runes) > n {
-		return string(runes[:n]) + "…"
-	}
-	return text
 }
 
 func (w *Watcher) load() (state, error) {

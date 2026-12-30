@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/trollsk1n/smoker/internal/expr"
 	"github.com/trollsk1n/smoker/internal/project"
+	"github.com/trollsk1n/smoker/internal/spec"
 )
 
 const (
@@ -66,7 +68,7 @@ func (r *caseRun) request(ctx context.Context, vars *scope, phase string, step *
 				result.Attempts = attempts
 			}
 			if len(result.Problems) > 0 && step.Within > 0 {
-				result.Problems = append(result.Problems, fmt.Sprintf("waited %s, %d requests", step.Within, attempts))
+				result.Problems = append(result.Problems, r.engine.options.Texts.T("waited", "time", step.Within, "count", attempts))
 			}
 			r.record(result)
 			return ok
@@ -84,25 +86,24 @@ const pollEvery = time.Second
 // try sends the request once. The second value tells whether the case may go on.
 func (r *caseRun) try(ctx context.Context, vars *scope, phase string, step *project.Step) (*StepResult, bool) {
 	result := &StepResult{Phase: phase, Pos: step.Pos, Name: step.Method + " " + step.Path, Expected: step.Status, Started: time.Now()}
-	fail := func(format string, args ...any) {
-		result.Problems = append(result.Problems, fmt.Sprintf(format, args...))
-	}
+	texts := r.engine.options.Texts
+	fail := func(problem string) { result.Problems = append(result.Problems, problem) }
 
 	m, route, err := r.build(vars, step)
 	if err != nil {
-		fail("the request cannot be built: %v", err)
+		fail(texts.T("cannot_build", "error", err))
 		return result, false
 	}
 	result.Name = step.Method + " " + route
 	if result.Waited, err = r.pace(ctx, vars, step.Method, route); err != nil {
-		fail("%v", err)
+		fail(err.Error())
 		return result, false
 	}
 	result.Started = time.Now()
 	a, attempts, err := r.client.send(ctx, m, result)
 	result.Duration, result.Attempts = time.Since(result.Started), attempts
 	if err != nil {
-		fail("no answer: %v", err)
+		fail(texts.T("no_answer", "error", err))
 		result.Request = r.shown(m.shown)
 		return result, false
 	}
@@ -114,21 +115,22 @@ func (r *caseRun) try(ctx context.Context, vars *scope, phase string, step *proj
 	}
 	r.collect(a.body)
 	if limit := cmp.Or(step.Slow, time.Duration(r.engine.project.Limits.Slow)); limit > 0 && result.Duration > limit {
-		result.Warnings = append(result.Warnings, fmt.Sprintf("slow: %s, the limit is %s", result.Duration.Round(time.Millisecond), limit))
+		result.Slow = true
+		result.Warnings = append(result.Warnings, texts.T("slow", "time", result.Duration.Round(time.Millisecond), "limit", limit))
 	}
 
 	if !slices.Contains(step.Status, a.status) {
-		fail("expected %s, got %d", statuses(step.Status), a.status)
+		fail(texts.T("expected_status", "want", statuses(step.Status, texts.T("or")), "got", a.status))
 	} else {
 		expected, err := vars.eval(step.Expect)
 		if err != nil {
-			fail("expect: %v", err)
+			fail("expect: " + err.Error())
 		} else if step.Expect != nil {
-			result.Problems = append(result.Problems, check(a.body, expected.(map[string]any))...)
+			result.Problems = append(result.Problems, check(texts, a.body, expected.(map[string]any))...)
 		}
 		r.document(vars.profile, step, route, a, result)
 		if err := r.save(vars, step, a); err != nil {
-			fail("save: %v", err)
+			fail("save: " + err.Error())
 		}
 		vars.forget(step.Forget)
 	}
@@ -139,16 +141,16 @@ func (r *caseRun) try(ctx context.Context, vars *scope, phase string, step *proj
 	return result, step.Method == http.MethodGet && len(step.Save) == 0
 }
 
-func statuses(list []int) string {
+func statuses(list []int, or string) string {
 	parts := make([]string, len(list))
 	for i, status := range list {
 		parts[i] = fmt.Sprint(status)
 	}
-	return strings.Join(parts, " or ")
+	return strings.Join(parts, or)
 }
 
 func (r *caseRun) shown(s string) string {
-	s = r.engine.redact.text(s)
+	s = personal.ReplaceAllString(r.engine.redact.text(s), mask)
 	if runes := []rune(s); len(runes) > maxShown {
 		return string(runes[:maxShown]) + "…"
 	}
@@ -161,20 +163,23 @@ func (r *caseRun) document(profile *project.Profile, step *project.Step, route s
 	if document == nil {
 		return
 	}
+	texts := r.engine.options.Texts
 	var differences []string
 	op, err := document.Find(step.Method, route)
 	switch {
 	case err != nil:
 		differences = []string{err.Error()}
 	case op == nil:
-		differences = []string{"the operation is not documented"}
+		differences = []string{texts.T("not_documented")}
 	default:
-		if differences, err = op.Check(a.status, a.body); err != nil {
+		if differences, err = op.Check(a.status, a.body); errors.Is(err, spec.ErrStatus) {
+			differences = []string{texts.T("status_not_documented", "status", a.status)}
+		} else if err != nil {
 			differences = []string{err.Error()}
 		}
 	}
 	for _, d := range differences {
-		if d = "documentation: " + d; r.engine.project.OpenAPI.Strict {
+		if d = texts.T("documentation", "text", d); r.engine.project.OpenAPI.Strict {
 			result.Problems = append(result.Problems, d)
 		} else {
 			result.Warnings = append(result.Warnings, d)
